@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod vault;
+
 use std::sync::Mutex;
 
 use serde::Serialize;
@@ -8,8 +10,13 @@ use tauri::window::WindowBuilder;
 use tauri::{
     AppHandle, LogicalPosition, LogicalSize, Manager, State, Url, WebviewUrl, WindowEvent,
 };
+use tauri_plugin_dialog::DialogExt;
+use vault::CredentialInfo;
 
 const HOME: &str = "https://github.com";
+/// Pseudo-URL que abre la página local de gestión de contraseñas en vez de
+/// cargar una web externa.
+const PASSWORDS_URL: &str = "gitlite://passwords";
 /// Altura (px lógicos) de la barra superior: pestañas + barra de direcciones.
 const TOP_H: f64 = 82.0;
 /// Máximo de pestañas con webview viva. El resto se "descartan" (se libera su RAM)
@@ -54,6 +61,9 @@ fn label(id: u32) -> String {
 }
 
 fn title_for(url: &str) -> String {
+    if url == PASSWORDS_URL {
+        return "Contraseñas".into();
+    }
     let Ok(u) = Url::parse(url) else {
         return "Nueva pestaña".into();
     };
@@ -81,6 +91,9 @@ fn normalize(input: &str) -> String {
     let s = input.trim();
     if s.is_empty() {
         return HOME.into();
+    }
+    if s == PASSWORDS_URL {
+        return s.into();
     }
     if s.starts_with("http://") || s.starts_with("https://") {
         return s.into();
@@ -125,10 +138,14 @@ fn spawn(app: &AppHandle, id: u32, url: &str) -> tauri::Result<()> {
     let size = win.inner_size()?;
     let scale = win.scale_factor()?;
     let (w, h) = (size.width as f64 / scale, size.height as f64 / scale);
-    let parsed: Url = url.parse().unwrap_or_else(|_| HOME.parse().unwrap());
 
-    let builder = WebviewBuilder::new(label(id), WebviewUrl::External(parsed))
-        .on_navigation(|u| matches!(u.scheme(), "http" | "https" | "about" | "blob" | "data"));
+    let builder = if url == PASSWORDS_URL {
+        WebviewBuilder::new(label(id), WebviewUrl::App("passwords.html".into()))
+    } else {
+        let parsed: Url = url.parse().unwrap_or_else(|_| HOME.parse().unwrap());
+        WebviewBuilder::new(label(id), WebviewUrl::External(parsed))
+            .on_navigation(|u| matches!(u.scheme(), "http" | "https" | "about" | "blob" | "data"))
+    };
     #[cfg(windows)]
     let builder = builder.additional_browser_args(WV2_ARGS);
 
@@ -142,6 +159,9 @@ fn spawn(app: &AppHandle, id: u32, url: &str) -> tauri::Result<()> {
 
 /// Sincroniza la URL real (incluye cambios por pushState de GitHub/Turbo).
 fn sync_url(app: &AppHandle, tab: &mut Tab) {
+    if tab.url == PASSWORDS_URL {
+        return;
+    }
     if let Some(wv) = app.get_webview(&label(tab.id)) {
         if let Ok(u) = wv.url() {
             let s = u.to_string();
@@ -318,8 +338,97 @@ async fn nav_action(app: AppHandle, state: State<'_, Browser>, action: String) -
     Ok(snap(&app, &mut inner))
 }
 
+fn app_data_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path().app_data_dir().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_credentials(app: AppHandle) -> Result<Vec<CredentialInfo>, String> {
+    Ok(vault::list(&app_data_dir(&app)?))
+}
+
+#[tauri::command]
+async fn add_credential(
+    app: AppHandle,
+    site: String,
+    username: String,
+    password: String,
+) -> Result<Vec<CredentialInfo>, String> {
+    let site = site
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_start_matches("www.")
+        .to_string();
+    vault::add(&app_data_dir(&app)?, site, username, password)?;
+    Ok(vault::list(&app_data_dir(&app)?))
+}
+
+#[tauri::command]
+async fn delete_credential(app: AppHandle, id: u32) -> Result<Vec<CredentialInfo>, String> {
+    vault::remove(&app_data_dir(&app)?, id)?;
+    Ok(vault::list(&app_data_dir(&app)?))
+}
+
+/// Abre el selector de archivos nativo, lee el CSV exportado por Chrome u
+/// Opera GX (`chrome://settings/passwords` / `opera://settings/passwords` →
+/// Exportar contraseñas) y guarda cifradas las credenciales de github.com.
+#[tauri::command]
+async fn import_passwords(app: AppHandle) -> Result<usize, String> {
+    let picked = tauri::async_runtime::spawn_blocking({
+        let app = app.clone();
+        move || {
+            app.dialog()
+                .file()
+                .add_filter("CSV de contraseñas", &["csv"])
+                .set_title("Selecciona el CSV exportado de Chrome u Opera GX")
+                .blocking_pick_file()
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let Some(path) = picked else { return Ok(0) };
+    let path = path.into_path().map_err(|e| e.to_string())?;
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    vault::import_csv(&app_data_dir(&app)?, &text)
+}
+
+/// Rellena el formulario de login de GitHub en la pestaña activa, si hay una
+/// credencial guardada para github.com. No envía el formulario: el usuario
+/// confirma pulsando "Sign in".
+#[tauri::command]
+async fn autofill_active(app: AppHandle, state: State<'_, Browser>) -> Result<bool, String> {
+    let active = state.0.lock().map_err(|e| e.to_string())?.active;
+    let Some(cred) = vault::find_for_site(&app_data_dir(&app)?, "github.com") else {
+        return Ok(false);
+    };
+    let Some(wv) = app.get_webview(&label(active)) else { return Ok(false) };
+    let js = format!(
+        r#"(function() {{
+            var u = document.querySelector('#login_field, input[name="login"]');
+            var p = document.querySelector('#password, input[name="password"]');
+            if (!u || !p) return false;
+            var setVal = (el, val) => {{
+                var proto = Object.getPrototypeOf(el);
+                var setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+                setter.call(el, val);
+                el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+            }};
+            setVal(u, {username});
+            setVal(p, {password});
+            return true;
+        }})()"#,
+        username = serde_json::to_string(&cred.username).map_err(|e| e.to_string())?,
+        password = serde_json::to_string(&cred.password).map_err(|e| e.to_string())?,
+    );
+    let _ = wv.eval(&js);
+    Ok(true)
+}
+
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(Browser(Mutex::new(Inner {
             tabs: vec![],
             active: 0,
@@ -327,7 +436,8 @@ fn main() {
             tick: 0,
         })))
         .invoke_handler(tauri::generate_handler![
-            snapshot, new_tab, switch_tab, close_tab, navigate, nav_action
+            snapshot, new_tab, switch_tab, close_tab, navigate, nav_action, list_credentials,
+            add_credential, delete_credential, import_passwords, autofill_active
         ])
         .setup(|app| {
             let win = WindowBuilder::new(app.handle(), "main")
