@@ -1,0 +1,67 @@
+:root {
+  --bg: #0a0d12;
+  --card: #161b22;
+  --border: #272e39;
+  --text: #e6edf3;
+  --muted: #8b949e;
+  --accent: #2ea043;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  min-height: 100%;
+  background:
+    radial-gradient(900px 500px at 50% -10%, #122416 0%, transparent 60%),
+    var(--bg);
+  color: var(--text);
+  font: 14px "Segoe UI", system-ui, sans-serif;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#card {
+  width: min(560px, 90vw);
+  margin: 10vh auto;
+  padding: 32px 30px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  text-align: center;
+  box-shadow: 0 20px 50px -20px #000a;
+}
+
+.badge {
+  width: 52px;
+  height: 52px;
+  margin: 0 auto 16px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--accent), #4fd17a);
+  color: #06220e;
+  font-size: 24px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+h1 { font-size: 19px; margin: 0 0 6px; }
+.version { color: var(--muted); font-size: 13px; margin: 0 0 20px; }
+
+.notes {
+  text-align: left;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  background: #0d1117;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--muted);
+  max-height: 40vh;
+  overflow: auto;
+  margin: 0;
+}

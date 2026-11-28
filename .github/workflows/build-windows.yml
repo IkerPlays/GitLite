@@ -1,15 +1,15 @@
-name: Build Windows
+name: Build & Release (Windows)
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build:
+  release:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,37 +20,36 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
 
-      - name: Cache tauri-cli
-        id: cli-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/cargo-tauri.exe
-          key: tauri-cli-2-${{ runner.os }}
-
-      - name: Install tauri-cli
-        if: steps.cli-cache.outputs.cache-hit != 'true'
-        run: cargo install tauri-cli --version "^2" --locked
-
-      - name: Generate icons
-        run: cargo tauri icon app-icon.png
-
-      - name: Build
-        run: cargo tauri build
-
-      - name: Collect artifacts
+      # El autoupdater decide si hay una versión nueva comparando números de
+      # versión, así que cada build necesita una propia y creciente (no basta
+      # con dejar siempre "0.1.0" en tauri.conf.json).
+      - name: Asignar versión única a este build
+        id: ver
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item src-tauri/target/release/gitlite.exe dist/GitLite-portable.exe
-          Copy-Item src-tauri/target/release/bundle/nsis/*.exe dist/
+          $version = "0.1.${{ github.run_number }}"
+          $path = "src-tauri/tauri.conf.json"
+          $json = Get-Content $path -Raw | ConvertFrom-Json
+          $json.version = $version
+          ($json | ConvertTo-Json -Depth 30) | Set-Content $path
+          echo "version=$version" >> $env:GITHUB_OUTPUT
 
-      - uses: actions/upload-artifact@v4
+      # tauri-action compila, firma los artefactos del updater (con
+      # TAURI_SIGNING_PRIVATE_KEY), crea el Release en GitHub y sube tanto los
+      # instaladores como el latest.json que consulta el autoupdater.
+      - name: Build, firmar y publicar release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          name: GitLite-windows
-          path: dist/*
+          tagName: app-v__VERSION__
+          releaseName: "GitLite v__VERSION__"
+          releaseBody: |
+            Compilación automática desde `${{ github.sha }}`.
 
-      - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/*
+            ${{ github.event.head_commit.message }}
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true

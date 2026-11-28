@@ -1,9 +1,10 @@
 :root {
-  --bg: #0d1117;
-  --bar: #161b22;
-  --tab: #21262d;
-  --tab-active: #0d1117;
-  --border: #30363d;
+  --bg: #0b0e13;
+  --bar: #11151b;
+  --tab: #1a2029;
+  --tab-hover: #202835;
+  --tab-active: #0b0e13;
+  --border: #262d38;
   --text: #e6edf3;
   --muted: #8b949e;
   --accent: #2f81f7;
@@ -25,41 +26,74 @@ html, body {
   display: flex;
   align-items: flex-end;
   gap: 2px;
-  padding: 4px 6px 0;
-  background: #010409;
+  padding: 5px 6px 0;
+  background: #060709;
 }
 
-#tablist { display: flex; gap: 2px; min-width: 0; flex: 0 1 auto; overflow: hidden; }
+#tablist { display: flex; gap: 3px; min-width: 0; flex: 0 1 auto; overflow: hidden; }
 
 .tab {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 6px;
-  height: 32px;
-  min-width: 70px;
-  max-width: 200px;
-  flex: 0 1 200px;
-  padding: 0 8px 0 12px;
-  border-radius: 8px 8px 0 0;
+  gap: 7px;
+  height: 31px;
+  min-width: 64px;
+  max-width: 196px;
+  flex: 0 1 196px;
+  padding: 0 7px 0 9px;
+  border-radius: 9px 9px 0 0;
   background: var(--tab);
   color: var(--muted);
   cursor: default;
+  transition: background .1s, color .1s;
 }
-.tab:hover { color: var(--text); }
-.tab.active { background: var(--bar); color: var(--text); }
-.tab.sleeping .title { opacity: .55; }
+.tab:hover { background: var(--tab-hover); color: var(--text); }
+.tab.active {
+  background: var(--tab-active);
+  color: var(--text);
+}
+.tab.active::after {
+  content: "";
+  position: absolute;
+  left: 9px;
+  right: 9px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--accent), #7c3aed);
+}
+.tab.sleeping .title { opacity: .5; }
+
+.avatar {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #fff;
+}
+
 .tab .title { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .tab .close {
-  width: 18px; height: 18px; line-height: 16px; text-align: center;
-  border-radius: 50%; border: 0; background: transparent; color: inherit; cursor: pointer;
+  flex: none;
+  width: 17px; height: 17px; line-height: 15px; text-align: center;
+  border-radius: 50%; border: 0; background: transparent; color: inherit;
+  cursor: pointer; font-size: 13px; opacity: .7;
 }
-.tab .close:hover { background: #484f58; color: #fff; }
+.tab .close:hover { background: #ffffff22; color: #fff; opacity: 1; }
 
 button { font: inherit; }
 #newtab {
-  width: 28px; height: 28px; margin-bottom: 2px;
-  border: 0; border-radius: 6px; background: transparent;
-  color: var(--muted); font-size: 18px; cursor: pointer;
+  flex: none;
+  width: 27px; height: 27px; margin-bottom: 3px;
+  display: flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 7px; background: transparent;
+  color: var(--muted); cursor: pointer;
 }
 #newtab:hover { background: var(--tab); color: var(--text); }
 
@@ -67,33 +101,49 @@ button { font: inherit; }
   height: 46px;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   padding: 0 8px;
   background: var(--bar);
   border-bottom: 1px solid var(--border);
 }
-#bar button {
-  width: 32px; height: 32px; border: 0; border-radius: 6px;
-  background: transparent; color: var(--text); font-size: 16px; cursor: pointer;
+.nav {
+  flex: none;
+  width: 30px; height: 30px;
+  display: flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 7px;
+  background: transparent; color: var(--text); cursor: pointer;
+  transition: background .1s;
 }
-#bar button:hover { background: var(--tab); }
+.nav:hover { background: var(--tab); }
+.nav:active { background: var(--tab-hover); }
 
-#omni {
+#omni-wrap {
   flex: 1;
-  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 31px;
+  margin: 0 6px;
   padding: 0 14px;
   border: 1px solid var(--border);
   border-radius: 16px;
   background: var(--bg);
+  transition: border-color .12s, box-shadow .12s;
+}
+#omni-wrap:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px #2f81f733;
+}
+.omni-icn { flex: none; color: var(--muted); }
+
+#omni {
+  flex: 1;
+  height: 100%;
+  border: 0;
+  background: transparent;
   color: var(--text);
   font-size: 13px;
   outline: none;
   user-select: text;
 }
-#omni:focus { border-color: var(--accent); box-shadow: 0 0 0 2px #2f81f740; }
-
-#passwords {
-  width: 32px; height: 32px; border: 0; border-radius: 6px;
-  background: transparent; color: var(--text); font-size: 15px; cursor: pointer;
-}
-#passwords:hover { background: var(--tab); }
+#omni::placeholder { color: var(--muted); }
