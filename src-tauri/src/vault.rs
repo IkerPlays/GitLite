@@ -154,8 +154,9 @@ pub fn remove(app_data: &std::path::Path, id: u32) -> Result<(), String> {
 }
 
 /// Importa un CSV exportado por Chrome u Opera GX (columnas `name,url,username,password`).
-/// Solo se quedan las filas cuya URL pertenece a github.com, que es lo único
-/// que este navegador necesita rellenar.
+/// Se importan las credenciales de cualquier web, no solo github.com: GitLite
+/// las usa para autorrellenar el login de cualquier página que visites, igual
+/// que haría el propio Chrome.
 pub fn import_csv(app_data: &std::path::Path, csv_text: &str) -> Result<usize, String> {
     let mut store = load(app_data);
     let mut rdr = csv::ReaderBuilder::new().has_headers(true).from_reader(csv_text.as_bytes());
@@ -181,7 +182,7 @@ pub fn import_csv(app_data: &std::path::Path, csv_text: &str) -> Result<usize, S
             .next()
             .unwrap_or("")
             .trim_start_matches("www.");
-        if host != "github.com" {
+        if host.is_empty() {
             continue;
         }
         // Evita duplicados si ya existe el mismo usuario para el mismo sitio.

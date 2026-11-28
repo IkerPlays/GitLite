@@ -15,6 +15,31 @@ async function call(cmd, args) {
   }
 }
 
+// Avatar de pestaña: letra + color. Para las páginas propias de GitLite se
+// usa un glifo e color fijos; para el resto, la inicial del dominio con un
+// color derivado de su nombre (siempre el mismo para el mismo sitio).
+const SPECIAL_AVATARS = {
+  'gitlite://newtab': ['+', '#3b4252'],
+  'gitlite://passwords': ['🔑', '#9a6a1f'],
+  'gitlite://whatsnew': ['✓', '#1f8a4c'],
+};
+
+function hashColor(host) {
+  let h = 0;
+  for (let i = 0; i < host.length; i++) h = (h * 31 + host.charCodeAt(i)) >>> 0;
+  return `hsl(${h % 360} 60% 38%)`;
+}
+
+function avatarFor(url) {
+  if (SPECIAL_AVATARS[url]) return SPECIAL_AVATARS[url];
+  try {
+    const host = new URL(url).host.replace(/^www\./, '');
+    return [host.charAt(0).toUpperCase() || '•', hashColor(host)];
+  } catch {
+    return ['•', '#3b4252'];
+  }
+}
+
 function render(s) {
   state = s;
   const key = JSON.stringify(s);
@@ -26,6 +51,12 @@ function render(s) {
       const el = document.createElement('div');
       el.className = 'tab' + (t.id === s.active ? ' active' : '') + (t.live ? '' : ' sleeping');
       el.title = t.url;
+
+      const [glyph, color] = avatarFor(t.url);
+      const avatar = document.createElement('span');
+      avatar.className = 'avatar';
+      avatar.style.background = color;
+      avatar.textContent = glyph;
 
       const title = document.createElement('span');
       title.className = 'title';
@@ -39,7 +70,7 @@ function render(s) {
         call('close_tab', { id: t.id });
       });
 
-      el.append(title, close);
+      el.append(avatar, title, close);
       el.addEventListener('click', () => call('switch_tab', { id: t.id }));
       el.addEventListener('auxclick', (ev) => {
         if (ev.button === 1) call('close_tab', { id: t.id });
@@ -49,7 +80,7 @@ function render(s) {
   );
 
   const active = s.tabs.find((t) => t.id === s.active);
-  if (active && !editing) omni.value = active.url;
+  if (active && !editing) omni.value = active.url.startsWith('gitlite://') ? '' : active.url;
 }
 
 // Barra de direcciones
@@ -60,7 +91,7 @@ omni.addEventListener('focus', () => {
 omni.addEventListener('blur', () => {
   editing = false;
   const active = state.tabs.find((t) => t.id === state.active);
-  if (active) omni.value = active.url;
+  if (active) omni.value = active.url.startsWith('gitlite://') ? '' : active.url;
 });
 omni.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
@@ -99,13 +130,12 @@ window.addEventListener('keydown', (e) => {
 });
 
 // GitHub navega con pushState (sin recarga): sondeo ligero para mantener URL/título.
-// Se pausa si la ventana no está visible.
+// Se pausa si la ventana no está visible. De paso, intenta autorrellenar el
+// login de cualquier web (no solo GitHub) cuando cambias de página.
 let lastAutofillKey = '';
 function maybeAutofill() {
   const active = state.tabs.find((t) => t.id === state.active);
-  if (!active) return;
-  const m = /^https:\/\/github\.com\/(login|session)/.exec(active.url);
-  if (!m) return;
+  if (!active || active.url.startsWith('gitlite://')) return;
   const key = active.id + ':' + active.url;
   if (key === lastAutofillKey) return;
   lastAutofillKey = key;

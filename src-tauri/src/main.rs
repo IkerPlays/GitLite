@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod session;
 mod vault;
 
 use std::sync::Mutex;
@@ -11,12 +12,29 @@ use tauri::{
     AppHandle, LogicalPosition, LogicalSize, Manager, State, Url, WebviewUrl, WindowEvent,
 };
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_updater::UpdaterExt;
 use vault::CredentialInfo;
 
 const HOME: &str = "https://github.com";
 /// Pseudo-URL que abre la página local de gestión de contraseñas en vez de
 /// cargar una web externa.
 const PASSWORDS_URL: &str = "gitlite://passwords";
+/// Pseudo-URL de "nueva pestaña": buscador + accesos rápidos, sin cargar GitHub.
+const NEWTAB_URL: &str = "gitlite://newtab";
+/// Pseudo-URL que muestra las novedades justo después de una autoactualización.
+const WHATSNEW_URL: &str = "gitlite://whatsnew";
+
+/// Pseudo-URL -> página local que debe cargar esa pestaña, o `None` si es una
+/// URL externa normal.
+fn local_page(url: &str) -> Option<&'static str> {
+    match url {
+        PASSWORDS_URL => Some("passwords.html"),
+        NEWTAB_URL => Some("newtab.html"),
+        WHATSNEW_URL => Some("whatsnew.html"),
+        _ => None,
+    }
+}
+
 /// Altura (px lógicos) de la barra superior: pestañas + barra de direcciones.
 const TOP_H: f64 = 82.0;
 /// Máximo de pestañas con webview viva. El resto se "descartan" (se libera su RAM)
@@ -44,6 +62,9 @@ struct Inner {
     active: u32,
     next_id: u32,
     tick: u64,
+    /// Última sesión (urls + pestaña activa) ya escrita en disco, para no
+    /// reescribir el archivo en cada sondeo si no ha cambiado nada.
+    last_saved: String,
 }
 
 struct Browser(Mutex<Inner>);
@@ -61,8 +82,11 @@ fn label(id: u32) -> String {
 }
 
 fn title_for(url: &str) -> String {
-    if url == PASSWORDS_URL {
-        return "Contraseñas".into();
+    match url {
+        PASSWORDS_URL => return "Contraseñas".into(),
+        NEWTAB_URL => return "Nueva pestaña".into(),
+        WHATSNEW_URL => return "Novedades".into(),
+        _ => {}
     }
     let Ok(u) = Url::parse(url) else {
         return "Nueva pestaña".into();
@@ -92,7 +116,7 @@ fn normalize(input: &str) -> String {
     if s.is_empty() {
         return HOME.into();
     }
-    if s == PASSWORDS_URL {
+    if local_page(s).is_some() {
         return s.into();
     }
     if s.starts_with("http://") || s.starts_with("https://") {
@@ -139,8 +163,8 @@ fn spawn(app: &AppHandle, id: u32, url: &str) -> tauri::Result<()> {
     let scale = win.scale_factor()?;
     let (w, h) = (size.width as f64 / scale, size.height as f64 / scale);
 
-    let builder = if url == PASSWORDS_URL {
-        WebviewBuilder::new(label(id), WebviewUrl::App("passwords.html".into()))
+    let builder = if let Some(page) = local_page(url) {
+        WebviewBuilder::new(label(id), WebviewUrl::App(page.into()))
     } else {
         let parsed: Url = url.parse().unwrap_or_else(|_| HOME.parse().unwrap());
         WebviewBuilder::new(label(id), WebviewUrl::External(parsed))
@@ -159,7 +183,7 @@ fn spawn(app: &AppHandle, id: u32, url: &str) -> tauri::Result<()> {
 
 /// Sincroniza la URL real (incluye cambios por pushState de GitHub/Turbo).
 fn sync_url(app: &AppHandle, tab: &mut Tab) {
-    if tab.url == PASSWORDS_URL {
+    if local_page(&tab.url).is_some() {
         return;
     }
     if let Some(wv) = app.get_webview(&label(tab.id)) {
@@ -237,7 +261,27 @@ fn snap(app: &AppHandle, inner: &mut Inner) -> Snapshot {
     if let Some(t) = inner.tabs.iter_mut().find(|t| t.id == active) {
         sync_url(app, t);
     }
+    save_session(app, inner);
     Snapshot { tabs: inner.tabs.clone(), active }
+}
+
+/// Persiste qué pestañas están abiertas y cuál es la activa, para
+/// restaurarlas al reabrir GitLite (como Opera GX). No reescribe el archivo
+/// si el contenido no ha cambiado desde el último guardado.
+fn save_session(app: &AppHandle, inner: &mut Inner) {
+    let active_index = inner.tabs.iter().position(|t| t.id == inner.active).unwrap_or(0);
+    let saved = session::SavedSession {
+        urls: inner.tabs.iter().map(|t| t.url.clone()).collect(),
+        active_index,
+    };
+    let Ok(text) = serde_json::to_string(&saved) else { return };
+    if text == inner.last_saved {
+        return;
+    }
+    if let Ok(dir) = app_data_dir(app) {
+        session::save(&dir, &saved);
+        inner.last_saved = text;
+    }
 }
 
 fn add_tab(app: &AppHandle, inner: &mut Inner, url: &str) {
@@ -265,7 +309,7 @@ async fn snapshot(app: AppHandle, state: State<'_, Browser>) -> Res {
 #[tauri::command]
 async fn new_tab(app: AppHandle, state: State<'_, Browser>, url: Option<String>) -> Res {
     let mut inner = state.0.lock().map_err(|e| e.to_string())?;
-    let target = url.map(|u| normalize(&u)).unwrap_or_else(|| HOME.to_string());
+    let target = url.map(|u| normalize(&u)).unwrap_or_else(|| NEWTAB_URL.to_string());
     add_tab(&app, &mut inner, &target);
     Ok(snap(&app, &mut inner))
 }
@@ -290,7 +334,7 @@ async fn close_tab(app: AppHandle, state: State<'_, Browser>, id: u32) -> Res {
     }
     inner.tabs.remove(idx);
     if inner.tabs.is_empty() {
-        add_tab(&app, &mut inner, HOME);
+        add_tab(&app, &mut inner, NEWTAB_URL);
     } else if inner.active == id {
         let next = inner.tabs[idx.min(inner.tabs.len() - 1)].id;
         inner.active = 0;
@@ -394,28 +438,44 @@ async fn import_passwords(app: AppHandle) -> Result<usize, String> {
     vault::import_csv(&app_data_dir(&app)?, &text)
 }
 
-/// Rellena el formulario de login de GitHub en la pestaña activa, si hay una
-/// credencial guardada para github.com. No envía el formulario: el usuario
-/// confirma pulsando "Sign in".
+/// Rellena el formulario de login de la pestaña activa, para cualquier web
+/// (no solo GitHub) si hay una credencial guardada para ese sitio. Usa una
+/// heurística genérica: busca el primer campo de contraseña visible y, dentro
+/// de su mismo <form> (o si no hay form, en toda la página), el campo de
+/// usuario/email más probable. No envía el formulario: lo confirma el usuario.
 #[tauri::command]
 async fn autofill_active(app: AppHandle, state: State<'_, Browser>) -> Result<bool, String> {
     let active = state.0.lock().map_err(|e| e.to_string())?.active;
-    let Some(cred) = vault::find_for_site(&app_data_dir(&app)?, "github.com") else {
+    let Some(wv) = app.get_webview(&label(active)) else { return Ok(false) };
+    let Ok(url) = wv.url() else { return Ok(false) };
+    let host = url.host_str().unwrap_or("").trim_start_matches("www.");
+    if host.is_empty() {
+        return Ok(false);
+    }
+    let Some(cred) = vault::find_for_site(&app_data_dir(&app)?, host) else {
         return Ok(false);
     };
-    let Some(wv) = app.get_webview(&label(active)) else { return Ok(false) };
     let js = format!(
         r#"(function() {{
-            var u = document.querySelector('#login_field, input[name="login"]');
-            var p = document.querySelector('#password, input[name="password"]');
-            if (!u || !p) return false;
+            var p = Array.from(document.querySelectorAll('input[type="password"]'))
+                .find(el => el.offsetParent !== null);
+            if (!p) return false;
+            var scope = p.closest('form') || document;
+            var isUserish = (el) => {{
+                var t = (el.type || '').toLowerCase();
+                if (t !== 'text' && t !== 'email' && t !== 'tel') return false;
+                var hay = ((el.autocomplete||'') + (el.name||'') + (el.id||'')).toLowerCase();
+                return t === 'email' || /user|email|login|correo|usuario/.test(hay) || true;
+            }};
+            var candidates = Array.from(scope.querySelectorAll('input')).filter(isUserish);
+            var u = candidates.find(el => el.offsetParent !== null);
             var setVal = (el, val) => {{
                 var proto = Object.getPrototypeOf(el);
                 var setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
                 setter.call(el, val);
                 el.dispatchEvent(new Event('input', {{ bubbles: true }}));
             }};
-            setVal(u, {username});
+            if (u) setVal(u, {username});
             setVal(p, {password});
             return true;
         }})()"#,
@@ -426,18 +486,60 @@ async fn autofill_active(app: AppHandle, state: State<'_, Browser>) -> Result<bo
     Ok(true)
 }
 
+/// Lo llama `whatsnew.html` una sola vez al cargar: devuelve (y borra) el
+/// aviso de "qué hay de nuevo" dejado por una autoactualización reciente.
+#[tauri::command]
+async fn take_whatsnew(app: AppHandle) -> Result<Option<session::WhatsNew>, String> {
+    Ok(session::take_whatsnew(&app_data_dir(&app)?))
+}
+
+/// Comprueba en segundo plano si hay una versión nueva, la descarga e instala,
+/// y reinicia la app. No bloquea el arranque ni molesta si falla (sin
+/// internet, sin releases todavía, etc.): simplemente no hace nada.
+async fn check_for_updates(app: AppHandle) {
+    let updater = match app.updater() {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("updater: no se pudo preparar: {e}");
+            return;
+        }
+    };
+    let update = match updater.check().await {
+        Ok(Some(u)) => u,
+        Ok(None) => return,
+        Err(e) => {
+            eprintln!("updater: comprobación fallida: {e}");
+            return;
+        }
+    };
+    let whatsnew = session::WhatsNew {
+        version: update.version.clone(),
+        notes: update.body.clone().unwrap_or_default(),
+    };
+    if let Err(e) = update.download_and_install(|_, _| {}, || {}).await {
+        eprintln!("updater: instalación fallida: {e}");
+        return;
+    }
+    if let Ok(dir) = app_data_dir(&app) {
+        session::stash_whatsnew(&dir, &whatsnew);
+    }
+    app.request_restart();
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Browser(Mutex::new(Inner {
             tabs: vec![],
             active: 0,
             next_id: 1,
             tick: 0,
+            last_saved: String::new(),
         })))
         .invoke_handler(tauri::generate_handler![
             snapshot, new_tab, switch_tab, close_tab, navigate, nav_action, list_credentials,
-            add_credential, delete_credential, import_passwords, autofill_active
+            add_credential, delete_credential, import_passwords, autofill_active, take_whatsnew
         ])
         .setup(|app| {
             let win = WindowBuilder::new(app.handle(), "main")
@@ -460,9 +562,49 @@ fn main() {
 
             let state = app.state::<Browser>();
             let mut inner = state.0.lock().unwrap();
-            add_tab(app.handle(), &mut inner, HOME);
+
+            // Restaura las pestañas de la sesión anterior (como Opera GX). Si
+            // no hay ninguna guardada, abre una pestaña nueva normal.
+            let app_data = app_data_dir(app.handle()).ok();
+            let restored = app_data.as_deref().and_then(session::load);
+            match restored {
+                Some(s) if !s.urls.is_empty() => {
+                    let mut ids = Vec::with_capacity(s.urls.len());
+                    for url in &s.urls {
+                        let id = inner.next_id;
+                        inner.next_id += 1;
+                        inner.tabs.push(Tab {
+                            id,
+                            url: url.clone(),
+                            title: title_for(url),
+                            live: false,
+                            last_used: 0,
+                        });
+                        ids.push(id);
+                    }
+                    let active_id = ids.get(s.active_index).copied().unwrap_or(ids[0]);
+                    activate(app.handle(), &mut inner, active_id);
+                }
+                _ => add_tab(app.handle(), &mut inner, NEWTAB_URL),
+            }
+
+            // Si una autoactualización reciente dejó un aviso de "novedades"
+            // pendiente, lo abrimos como pestaña activa por delante de las
+            // restauradas.
+            if let Some(dir) = &app_data {
+                if session::has_pending_whatsnew(dir) {
+                    add_tab(app.handle(), &mut inner, WHATSNEW_URL);
+                }
+            }
+
             drop(inner);
             layout(app.handle());
+
+            // Comprobación de actualizaciones en segundo plano: no bloquea el
+            // arranque y no hace nada si falla (sin red, sin releases, etc.).
+            let updater_handle = app.handle().clone();
+            tauri::async_runtime::spawn(check_for_updates(updater_handle));
+
             Ok(())
         })
         .run(tauri::generate_context!())
