@@ -78,6 +78,7 @@ document.getElementById('back').onclick = () => call('nav_action', { action: 'ba
 document.getElementById('forward').onclick = () => call('nav_action', { action: 'forward' });
 document.getElementById('reload').onclick = () => call('nav_action', { action: 'reload' });
 document.getElementById('home').onclick = () => call('nav_action', { action: 'home' });
+document.getElementById('passwords').onclick = () => call('new_tab', { url: 'gitlite://passwords' });
 
 // Atajos (funcionan cuando el foco está en la barra superior)
 window.addEventListener('keydown', (e) => {
@@ -99,7 +100,22 @@ window.addEventListener('keydown', (e) => {
 
 // GitHub navega con pushState (sin recarga): sondeo ligero para mantener URL/título.
 // Se pausa si la ventana no está visible.
+let lastAutofillKey = '';
+function maybeAutofill() {
+  const active = state.tabs.find((t) => t.id === state.active);
+  if (!active) return;
+  const m = /^https:\/\/github\.com\/(login|session)/.exec(active.url);
+  if (!m) return;
+  const key = active.id + ':' + active.url;
+  if (key === lastAutofillKey) return;
+  lastAutofillKey = key;
+  invoke('autofill_active').catch((e) => console.error('autofill', e));
+}
+
 call('snapshot');
 setInterval(() => {
-  if (!document.hidden && !editing) call('snapshot');
+  if (!document.hidden && !editing) {
+    call('snapshot');
+    maybeAutofill();
+  }
 }, 1200);
