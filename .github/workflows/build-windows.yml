@@ -20,6 +20,23 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
 
+      - name: Cache tauri-cli
+        id: cli-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri.exe
+          key: tauri-cli-2-${{ runner.os }}
+
+      - name: Instalar tauri-cli
+        if: steps.cli-cache.outputs.cache-hit != 'true'
+        run: cargo install tauri-cli --version "^2" --locked
+
+      # icons/ está en .gitignore (se regenera a partir de app-icon.png), así
+      # que hay que generarla en cada build o tauri-build falla al no
+      # encontrar icon.ico.
+      - name: Generar iconos
+        run: cargo tauri icon app-icon.png
+
       # El autoupdater decide si hay una versión nueva comparando números de
       # versión, así que cada build necesita una propia y creciente (no basta
       # con dejar siempre "0.1.0" en tauri.conf.json).
